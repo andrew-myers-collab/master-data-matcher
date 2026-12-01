@@ -1,5 +1,7 @@
 # master-data-matcher
 
+[![ci](https://github.com/andrew-myers-collab/master-data-matcher/actions/workflows/ci.yml/badge.svg)](https://github.com/andrew-myers-collab/master-data-matcher/actions/workflows/ci.yml)
+
 ## Problem
 
 Two customer or item lists often describe the same real entities with different spelling, address format, and phone format. An ERP migration or a master data cleanup must find these pairs before it can merge them. This tool normalizes both lists, finds candidate pairs with blocking, scores each pair from 0 to 100, sorts each pair into AUTO match, REVIEW, or NONMATCH, and writes a merge plan with survivorship rules. It can also find duplicates inside one list. It uses only the Python 3 standard library.
