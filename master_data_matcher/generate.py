@@ -293,10 +293,75 @@ def generate_items(seed=11):
     return a_rows, b_rows, truth
 
 
+ROUND1_SEED = 21
+PROVINCES = ["ON", "QC", "BC", "AB", "MB", "NS"]
+PCODE_FIRST, PCODE_NEXT = "ABCEGHJKLMNPRSTVXY", "ABCEGHJKLMNPRSTVWXYZ"
+
+
+def generate_round1(seed=ROUND1_SEED):
+    """Canadian customers for the Round 1 options: 12 dotted suffixes, 10 blank cities, 8 plain matches.
+
+    Both lists use the ids K-0001 and up, so the match needs --allow-shared-ids.
+    """
+    rng = random.Random(seed)
+    f = Factory(rng)
+
+    def entity():
+        e = f.entity()
+        e["state"] = rng.choice(PROVINCES)
+        e["tax"] = ""
+        e["plus4"] = ""
+        e["postal5"] = "%s%d%s %d%s%d" % (rng.choice(PCODE_FIRST), rng.randint(0, 9), rng.choice(PCODE_NEXT),
+                                         rng.randint(0, 9), rng.choice(PCODE_NEXT), rng.randint(0, 9))
+        e["suffix"] = ""
+        return e
+
+    a_rows, b_rows, links = [], [], []
+    for cat in ["R1"] * 12 + ["R2"] * 10 + ["R3"] * 8:
+        e = entity()
+        if cat == "R1":
+            ra = row(e, rng, name=e["base"] + ", L.L.C.", abbr=False)
+            rb = row(e, rng, name=e["base"] + " LLC", abbr=True)
+        elif cat == "R2":
+            # Both cities are blank, the phone is on one side only, the street type and direction differ.
+            ra = row(e, rng, name=e["base"], abbr=False)
+            other_type = rng.choice([t for t in STREET_TYPES if t != e["addr"]["type"]])
+            other_dir = rng.choice([d for d in DIRECTIONS if d != e["addr"]["dir"]])
+            moved = dict(e, addr=dict(e["addr"], type=other_type, dir=other_dir))
+            rb = row(moved, rng, name=e["base"].upper(), abbr=False, phone="")
+            ra["city"] = rb["city"] = ""
+        else:
+            ra = row(e, rng, name=e["base"] + " Inc.", abbr=False)
+            rb = row(e, rng, name=e["base"].lower(), abbr=True)
+        a_rows.append(ra)
+        b_rows.append(rb)
+        links.append((ra, rb, "match", cat))
+    for _ in range(10):
+        a_rows.append(row(entity(), rng))
+    for _ in range(10):
+        b_rows.append(row(entity(), rng))
+    rng.shuffle(a_rows)
+    rng.shuffle(b_rows)
+    for i, r in enumerate(a_rows, 1):
+        r["id"] = "K-%04d" % i
+        r["created"] = f.date(2018, 2022)
+    for i, r in enumerate(b_rows, 1):
+        r["id"] = "K-%04d" % i
+        r["created"] = f.date(2023, 2025)
+    truth = sorted([ra["id"], rb["id"], label, cat] for ra, rb, label, cat in links)
+    return a_rows, b_rows, truth
+
+
 def write_sample(out, seed=11, kind="customer"):
     """Write the sample files; return the list of written paths."""
     os.makedirs(out, exist_ok=True)
-    if kind == "customer":
+    if kind == "round1":
+        a_rows, b_rows, truth = generate_round1(seed)
+        cols = COLUMNS["customer"]
+        files = {"round1_a.csv": (cols, [[r[c] for c in cols] for r in a_rows]),
+                 "round1_b.csv": (cols, [[r[c] for c in cols] for r in b_rows]),
+                 "round1_truth.csv": (["id_a", "id_b", "label", "category"], truth)}
+    elif kind == "customer":
         a_rows, b_rows, truth, truth_dedupe = generate_customers(seed)
         cols = COLUMNS["customer"]
         files = {"customers_a.csv": (cols, [[r[c] for c in cols] for r in a_rows]),

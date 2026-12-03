@@ -21,6 +21,7 @@ PAIR_HEADER = ["pair_id", "id_a", "id_b", "score", "name_sim", "addr_sim", "phon
 REVIEW_HEADER = ["pair_id", "id_a", "id_b", "score", "name_sim", "addr_sim", "phone_sim", "reasons"]
 MATCH_HEADER = ["pair_id", "id_a", "id_b", "score", "reasons"]
 MERGE_HEADER = ["cluster_id", "survivor_id", "member_id", "action", "fields_taken_from_others"]
+MERGE_HEADER_SHARED = MERGE_HEADER[:3] + ["list"] + MERGE_HEADER[3:]
 
 
 class InputError(Exception):
@@ -52,7 +53,8 @@ def write_json(path, data):
         f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-def load_records(path, kind):
+def load_records(path, kind, opts=None, tag=None):
+    """Read one list. With tag ("A" or "B"), each record id becomes the key (tag, id)."""
     rows = read_csv(path, COLUMNS[kind])
     seen, recs = set(), []
     for row in rows:
@@ -62,7 +64,10 @@ def load_records(path, kind):
         if raw["id"] in seen:
             raise InputError("%s: duplicate id %s" % (path, raw["id"]))
         seen.add(raw["id"])
-        recs.append(prepare(raw, kind))
+        rec = prepare(raw, kind, opts)
+        if tag:
+            rec["id"] = (tag, raw["id"])
+        recs.append(rec)
     return recs
 
 
@@ -70,10 +75,10 @@ def fmt(x):
     return "" if x is None else "%.4f" % x
 
 
-def score_candidates(pairs, recs, kind, auto, review):
+def score_candidates(pairs, recs, kind, auto, review, blank_city="legacy"):
     scored = []
     for ia, ib in pairs:
-        sc = score_pair(recs[ia], recs[ib], kind)
+        sc = score_pair(recs[ia], recs[ib], kind, blank_city)
         decision, reasons = decide(sc, auto, review)
         scored.append(dict(sc, id_a=ia, id_b=ib, decision=decision, reasons=reasons))
     scored.sort(key=lambda p: (-p["score"], p["id_a"], p["id_b"]))
@@ -133,13 +138,19 @@ def survivorship(members, kind):
     return survivor["id"], taken
 
 
-def merge_plan(edges, recs, kind):
+def merge_plan(edges, recs, kind, shared=False):
+    """With shared, ids are (list, id) keys and each row gets a list column after member_id."""
+    def row(cid, survivor, member, action, taken):
+        if shared:
+            return [cid, survivor[1], member[1], member[0], action, taken]
+        return [cid, survivor, member, action, taken]
+
     rows = []
     for i, group in enumerate(clusters(edges), 1):
         survivor, taken = survivorship([recs[x] for x in group], kind)
         cid = "C%05d" % i
-        rows.append([cid, survivor, survivor, "KEEP", ";".join(taken)])
-        rows.extend([cid, survivor, m, "MERGE", ""] for m in group if m != survivor)
+        rows.append(row(cid, survivor, survivor, "KEEP", ";".join(taken)))
+        rows.extend(row(cid, survivor, m, "MERGE", "") for m in group if m != survivor)
     return rows
 
 
@@ -149,27 +160,39 @@ def fill_value(members, field):
     return min(counts, key=lambda v: (-counts[v], v)) if counts else ""
 
 
-def run_match(a_path, b_path, kind, out, auto=92.0, review=75.0, max_block_pairs=5000):
+def run_match(a_path, b_path, kind, out, auto=92.0, review=75.0, max_block_pairs=5000,
+              dotted_suffix=False, blank_city="legacy", allow_shared_ids=False, country="us"):
     if kind not in COLUMNS:
         raise InputError("kind must be customer or item")
+    if blank_city not in ("legacy", "exclude"):
+        raise InputError("--blank-city must be legacy or exclude")
+    if country not in ("us", "ca"):
+        raise InputError("--country must be us or ca")
     if not (0 <= review <= auto <= 100):
         raise InputError("thresholds must satisfy 0 <= review <= auto <= 100")
     if max_block_pairs < 1:
         raise InputError("--max-block-pairs must be 1 or more")
-    recs_a = load_records(a_path, kind)
-    recs_b = load_records(b_path, kind) if b_path else None
-    if recs_b is not None:
+    shared = bool(allow_shared_ids and b_path)
+    opts = {"dotted_suffix": dotted_suffix, "country": country}
+    recs_a = load_records(a_path, kind, opts, "A" if shared else None)
+    recs_b = load_records(b_path, kind, opts, "B" if shared else None) if b_path else None
+    if recs_b is not None and not shared:
         overlap = {r["id"] for r in recs_a} & {r["id"] for r in recs_b}
         if overlap:
             raise InputError("ids must be unique across both lists, e.g. %s" % sorted(overlap)[0])
     recs = {r["id"]: r for r in recs_a + (recs_b or [])}
     pairs, skipped = candidate_pairs(recs_a, recs_b, kind, max_block_pairs)
-    scored = score_candidates(pairs, recs, kind, auto, review)
+    scored = score_candidates(pairs, recs, kind, auto, review, blank_city)
     if recs_b is not None:
         assign_one_to_one(scored)
     kept = [p for p in scored if p["score"] >= 50 or p["decision"] != "NONMATCH"]
     for i, p in enumerate(kept, 1):
         p["pair_id"] = "P%06d" % i
+    edges = [(p["id_a"], p["id_b"]) for p in kept if p["decision"] == "AUTO"]
+    if shared:
+        # Outputs show the plain ids; the keys stay (list, id) for the merge plan only.
+        for p in scored:
+            p["id_a"], p["id_b"] = p["id_a"][1], p["id_b"][1]
     auto_pairs = [p for p in kept if p["decision"] == "AUTO"]
     review_pairs = [p for p in kept if p["decision"] == "REVIEW"]
 
@@ -184,8 +207,8 @@ def run_match(a_path, b_path, kind, out, auto=92.0, review=75.0, max_block_pairs
     write_csv(os.path.join(out, "review_queue.csv"), REVIEW_HEADER, [
         [p["pair_id"], p["id_a"], p["id_b"], "%.1f" % p["score"], fmt(p["name_sim"]),
          fmt(p["addr_sim"]), fmt(p["phone_sim"]), ";".join(p["reasons"])] for p in review_pairs])
-    plan = merge_plan([(p["id_a"], p["id_b"]) for p in auto_pairs], recs, kind)
-    write_csv(os.path.join(out, "merge_plan.csv"), MERGE_HEADER, plan)
+    plan = merge_plan(edges, recs, kind, shared)
+    write_csv(os.path.join(out, "merge_plan.csv"), MERGE_HEADER_SHARED if shared else MERGE_HEADER, plan)
 
     n_a, n_b = len(recs_a), len(recs_b) if recs_b is not None else None
     stats = {
@@ -203,6 +226,11 @@ def run_match(a_path, b_path, kind, out, auto=92.0, review=75.0, max_block_pairs
         "scored_pairs": len(kept),
         "clusters": len({row[0] for row in plan}),
     }
+    options = {k: v for k, v in (("allow_shared_ids", shared), ("blank_city", blank_city != "legacy" and blank_city),
+                                 ("country", country != "us" and country),
+                                 ("dotted_suffix", dotted_suffix)) if v}
+    if options:
+        stats["options"] = options
     write_json(os.path.join(out, "stats.json"), stats)
     return {"stats": stats, "pairs": kept, "scored": scored, "candidates": pairs}
 
@@ -214,9 +242,10 @@ def run_resolve(out, decisions_path):
     with open(stats_path, encoding="utf-8") as f:
         stats = json.load(f)
     kind = stats["kind"]
-    recs = {r["id"]: r for r in load_records(stats["inputs"]["a"], kind)}
+    shared = bool(stats.get("options", {}).get("allow_shared_ids"))
+    recs = {r["id"]: r for r in load_records(stats["inputs"]["a"], kind, tag="A" if shared else None)}
     if stats["inputs"]["b"]:
-        recs.update({r["id"]: r for r in load_records(stats["inputs"]["b"], kind)})
+        recs.update({r["id"]: r for r in load_records(stats["inputs"]["b"], kind, tag="B" if shared else None)})
     scored = read_csv(os.path.join(out, "scored_pairs.csv"), PAIR_HEADER)
     queue = {r["pair_id"]: r for r in read_csv(os.path.join(out, "review_queue.csv"), REVIEW_HEADER)}
     decisions = read_csv(decisions_path, ["pair_id", "decision"])
@@ -237,8 +266,9 @@ def run_resolve(out, decisions_path):
         rows.append([pid, q["id_a"], q["id_b"], q["score"], reasons])
     rows.sort(key=lambda r: r[0])
     write_csv(os.path.join(out, "matches.csv"), MATCH_HEADER, rows)
-    plan = merge_plan([(r[1], r[2]) for r in rows], recs, kind)
-    write_csv(os.path.join(out, "merge_plan.csv"), MERGE_HEADER, plan)
+    edges = [(("A", r[1]), ("B", r[2])) if shared else (r[1], r[2]) for r in rows]
+    plan = merge_plan(edges, recs, kind, shared)
+    write_csv(os.path.join(out, "merge_plan.csv"), MERGE_HEADER_SHARED if shared else MERGE_HEADER, plan)
     return {"accepted": len(set(accepted)), "rejected": len(decisions) - len(accepted),
             "matches": len(rows), "clusters": len({r[0] for r in plan})}
 
@@ -254,8 +284,15 @@ def run_evaluate(out, truth_path):
     n_auto = sum(1 for p in scored if p["decision"] == "AUTO")
     n_review = sum(1 for p in scored if p["decision"] == "REVIEW")
     review_rate = n_review / (n_auto + n_review) if n_auto + n_review else 0.0
-    auto = {frozenset((m["id_a"], m["id_b"])) for m in matches}
-    flagged = auto | {frozenset((q["id_a"], q["id_b"])) for q in queue}
+    shared = False
+    stats_path = os.path.join(out, "stats.json")
+    if os.path.isfile(stats_path):
+        with open(stats_path, encoding="utf-8") as f:
+            shared = bool(json.load(f).get("options", {}).get("allow_shared_ids"))
+    # With shared ids, a pair is ordered (id in A, id in B), so X-1 ~ X-2 differs from X-2 ~ X-1.
+    key = (lambda x, y: (x, y)) if shared else (lambda x, y: frozenset((x, y)))
+    auto = {key(m["id_a"], m["id_b"]) for m in matches}
+    flagged = auto | {key(q["id_a"], q["id_b"]) for q in queue}
     if "cluster" in header:
         rows = read_csv(truth_path, ["id", "cluster"])
         groups = {}
@@ -275,7 +312,7 @@ def run_evaluate(out, truth_path):
         }
     else:
         rows = read_csv(truth_path, ["id_a", "id_b", "label"])
-        truth = {frozenset((r["id_a"], r["id_b"])) for r in rows if r["label"] == "match"}
+        truth = {key(r["id_a"], r["id_b"]) for r in rows if r["label"] == "match"}
         result = {"mode": "two-list"}
     tp = len(auto & truth)
     result.update({

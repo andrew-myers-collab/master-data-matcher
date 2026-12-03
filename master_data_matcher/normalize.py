@@ -20,8 +20,18 @@ def clean_tokens(text):
     return re.sub(r"[^a-z0-9]+", " ", text).split()
 
 
-def name_key(text):
-    """NRM01."""
+DOTTED_RUN = re.compile(r"\b(?:[A-Za-z]\.){2,}")
+
+
+def join_dotted_letters(text):
+    """Join a run of dotted single letters: 'L.L.C.' becomes 'LLC'."""
+    return DOTTED_RUN.sub(lambda m: m.group(0).replace(".", ""), text or "")
+
+
+def name_key(text, join_dotted=False):
+    """NRM01. With join_dotted, 'L.L.C.' becomes 'llc' before tokenizing."""
+    if join_dotted:
+        text = join_dotted_letters(text)
     tokens = [NAME_EXPAND.get(t, t) for t in clean_tokens(text)]
     return " ".join(t for t in tokens if t not in LEGAL_SUFFIXES)
 
@@ -61,6 +71,12 @@ def postal5(text):
     return digits[:5] if len(digits) >= 5 else ""
 
 
+def postal_ca(text):
+    """Canadian postal code A1A 1A1 as 6 upper-case characters, or empty."""
+    code = re.sub(r"[^A-Za-z0-9]", "", text or "").upper()
+    return code if re.fullmatch(r"[A-Z]\d[A-Z]\d[A-Z]\d", code) else ""
+
+
 def state_key(text):
     letters = re.sub(r"[^A-Za-z]", "", text or "").upper()
     return letters if len(letters) == 2 else ""
@@ -95,19 +111,24 @@ def soundex(text):
     return (out + "000")[:4]
 
 
-def prepare(raw, kind):
-    """Add normalized keys to a raw record; raw values stay unchanged."""
+def prepare(raw, kind, opts=None):
+    """Add normalized keys to a raw record; raw values stay unchanged.
+
+    opts keys: dotted_suffix (bool), country ("us" or "ca"). Missing keys keep the old behavior.
+    """
+    opts = opts or {}
+    dotted = bool(opts.get("dotted_suffix"))
     rec = dict(raw)
     if kind == "customer":
-        rec["name_key"] = name_key(raw["name"])
+        rec["name_key"] = name_key(raw["name"], dotted)
         rec["street_key"], rec["house_no"] = address_keys(raw["address1"])
         rec["city_key"] = city_key(raw["city"])
         rec["state_key"] = state_key(raw["state"])
-        rec["postal5"] = postal5(raw["postal"])
+        rec["postal5"] = (postal_ca if opts.get("country") == "ca" else postal5)(raw["postal"])
         rec["phone_key"] = phone_key(raw["phone"])
         rec["tax_key"] = tax_key(raw["tax_id"])
     else:
-        rec["name_key"] = name_key(raw["description"])
+        rec["name_key"] = name_key(raw["description"], dotted)
         rec["part_key"] = part_key(raw["mfr_part"])
         rec["uom_key"] = raw["uom"].strip().upper()
     return rec

@@ -23,7 +23,10 @@ python -m master_data_matcher match --a samples/customer/customers_a.csv --b sam
 python -m master_data_matcher match --a samples/customer/customers_a.csv --kind customer --out out_dedupe
 python -m master_data_matcher resolve --out out --decisions decisions.csv
 python -m master_data_matcher evaluate --out out --truth samples/customer/truth.csv
+python -m master_data_matcher demo --extended
 ```
+
+`demo --extended` adds a Canadian sample (seed 21) and runs the Round 1 options below. Plain `demo` is unchanged.
 
 Exit code 0 means OK. Exit code 2 means an input error: a missing file or column, a duplicate id, or a bad option.
 
@@ -96,6 +99,30 @@ A block with more than `--max-block-pairs` pairs (default 5000) is skipped and c
 
 A steward writes `decisions.csv` (`pair_id,decision` with `accept` or `reject`). `resolve` treats each accepted pair as AUTO and rewrites `matches.csv` and `merge_plan.csv`. A pair id that is not in the review queue gives exit code 2. The input files are never written.
 
+## Round 1 options
+
+All four options are off by default. With none of them, the output is byte-identical to earlier versions. A `stats.json` file gets an `options` key only when one of them is used.
+
+| Option | What it does |
+|---|---|
+| `match --dotted-suffix` | Before tokenizing, each run of two or more single letters that end in a period (`\b(?:[A-Za-z]\.){2,}`) loses its periods. `ACME, L.L.C.` becomes `acme`, and `A.B.C. Supply Inc.` becomes `abc supply`. Side effect: `J.P. Morgan` becomes `jp morgan`. A single `St.` is not joined. |
+| `match --blank-city legacy\|exclude` | `legacy` (default) keeps the old rule: two blank cities score 1.0. `exclude` drops the city term when either city is blank and renormalizes: `sim = (0.60 * street + 0.25 * postal) / 0.85`. The state halving rule still applies after that. With both cities filled, both modes agree. |
+| `match --allow-shared-ids` | Records are keyed by (list, id), so `X-1` may appear in A and in B. A duplicate id inside one list is still an error (exit 2). `merge_plan.csv` gets a `list` column (`A` or `B`) after `member_id`. The other CSV files keep their columns. `resolve` and `evaluate` read the option from `stats.json`. The option has no effect in dedupe mode. |
+| `match --country us\|ca` | `ca` reads the postal code as `A1A 1A1`, upper-case, space removed (6 characters). The key goes in the same field as the ZIP5, so postal similarity (1.0 equal, 0.5 for the same first 3 characters) and blocking work as before. The state field takes the 2-letter province code. A value that does not fit the form gives an empty key. Phones stay 10-digit NANP. |
+
+Worked example for `--blank-city`: street 0.8, postal 1.0, both cities blank. `legacy` gives 0.48 + 0.15 + 0.25 = 0.88. `exclude` gives 0.73 / 0.85 = 0.8588.
+
+From `python -m master_data_matcher demo --extended`:
+
+```
+default options: error: ids must be unique across both lists, e.g. K-0001
+shared ids + country ca    AUTO  18, REVIEW  12, precision 1.0000, recall 1.0000
++ dotted suffix            AUTO  30, REVIEW   0, precision 1.0000, recall 1.0000
++ blank city exclude       AUTO  29, REVIEW   1, precision 1.0000, recall 1.0000
+```
+
+The sample files are in `samples/round1/` (`generate-sample --kind round1 --seed 21`). The `exclude` row shows one pair that `legacy` sent to AUTO because the two blank cities counted as a match.
+
 ## Results on the sample
 
 The generator plants 150 true matches in five categories (C1 case and suffix, C2 abbreviations, C3 typos, C4 moved address, C5 new name), 30 hard negatives (H1 tax id conflict, H2 same building, H3 same name in another state), and 14 duplicate groups inside list A.
@@ -119,11 +146,11 @@ These numbers are on synthetic data with known noise. Real data will score lower
 
 ## Limits
 
-- US formats only: 5-digit ZIP, 10-digit NANP phone, 2-letter state. No non-US addresses or phones.
+- US and Canadian formats only: 5-digit ZIP (or, with `--country ca`, a 6-character postal code), 10-digit NANP phone, 2-letter state or province. `--country` applies to the whole run. No other countries. The Canadian check tests the pattern letter-digit-letter-digit-letter-digit, not the letters that Canada Post reserves, and it does not check that a province code exists.
 - No transliteration beyond ASCII folding. No geocoding. No machine learning. No web UI.
-- `L.L.C.` with periods splits into single letters and is not removed as a suffix.
-- Two blank city values count as a city match (ratio of two empty strings is 1.0).
-- In two-list mode the ids must be unique across both lists.
+- `L.L.C.` with periods splits into single letters and is not removed as a suffix, unless you use `--dotted-suffix` (which also turns `J.P.` into `jp`).
+- Two blank city values count as a city match (ratio of two empty strings is 1.0), unless you use `--blank-city exclude`.
+- In two-list mode the ids must be unique across both lists, unless you use `--allow-shared-ids`.
 - The tool does not write to any system. The merge plan is a proposal for a person to review.
 
 All data is synthetic. Names, streets, cities, tax ids, and part numbers are invented; phone numbers use the fictional 555-01xx range.
