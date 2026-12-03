@@ -235,7 +235,8 @@ class TestRound1Sample(unittest.TestCase):
             for name in ("round1_a.csv", "round1_b.csv", "round1_truth.csv"):
                 with open(os.path.join(d, name), "rb") as f1, \
                         open(os.path.join("samples", "round1", name), "rb") as f2:
-                    self.assertEqual(f1.read(), f2.read(), name)
+                    # Git may check out the committed file with CRLF, so compare with line ends normalized.
+                    self.assertEqual(f1.read().replace(b"\r\n", b"\n"), f2.read().replace(b"\r\n", b"\n"), name)
 
     def test_generator_is_deterministic_and_shares_ids(self):
         a1, b1, t1 = generate_round1(ROUND1_SEED)
