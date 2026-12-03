@@ -34,8 +34,11 @@ def postal_sim(a, b):
     return 0.5 if a[:3] == b[:3] else 0.0
 
 
-def addr_sim(a, b):
-    """SCR02. Return None when either street_key is empty."""
+def addr_sim(a, b, blank_city="legacy"):
+    """SCR02. Return None when either street_key is empty.
+
+    blank_city "exclude" drops the city term when either city is empty and renormalizes.
+    """
     if not a["street_key"] or not b["street_key"]:
         return None
     r = ratio(a["street_key"], b["street_key"])
@@ -43,8 +46,11 @@ def addr_sim(a, b):
         street = 0.7 * r + 0.3 * (1 if a["house_no"] == b["house_no"] else 0)
     else:
         street = r
-    sim = 0.60 * street + 0.15 * ratio(a["city_key"], b["city_key"]) \
-        + 0.25 * postal_sim(a["postal5"], b["postal5"])
+    postal = postal_sim(a["postal5"], b["postal5"])
+    if blank_city == "exclude" and not (a["city_key"] and b["city_key"]):
+        sim = (0.60 * street + 0.25 * postal) / 0.85
+    else:
+        sim = 0.60 * street + 0.15 * ratio(a["city_key"], b["city_key"]) + 0.25 * postal
     if a["state_key"] and b["state_key"] and a["state_key"] != b["state_key"]:
         sim *= 0.5
     return sim
@@ -67,9 +73,9 @@ def combine(parts):
     return round1(100 * total / sum(w for w, _ in present)), len(present)
 
 
-def score_customer(a, b):
+def score_customer(a, b, blank_city="legacy"):
     n = name_sim(a["name_key"], b["name_key"])
-    ad = addr_sim(a, b)
+    ad = addr_sim(a, b, blank_city)
     ph = phone_sim(a, b)
     s, comps = combine([(W_NAME, n), (W_ADDR, ad), (W_PHONE, ph)])
     reasons = []
@@ -106,8 +112,8 @@ def score_item(a, b):
             "components": comps, "reasons": []}
 
 
-def score_pair(a, b, kind):
-    return score_customer(a, b) if kind == "customer" else score_item(a, b)
+def score_pair(a, b, kind, blank_city="legacy"):
+    return score_customer(a, b, blank_city) if kind == "customer" else score_item(a, b)
 
 
 def decide(sc, auto=92.0, review=75.0):

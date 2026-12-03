@@ -3,8 +3,9 @@ import argparse
 import os
 import sys
 
-from .engine import InputError, read_csv, run_evaluate, run_match, run_resolve, write_csv
-from .generate import write_sample
+from .engine import (MERGE_HEADER_SHARED, InputError, read_csv, run_evaluate, run_match, run_resolve,
+                     write_csv)
+from .generate import ROUND1_SEED, write_sample
 
 
 def build_parser():
@@ -14,7 +15,7 @@ def build_parser():
     g = sub.add_parser("generate-sample", help="write synthetic sample files")
     g.add_argument("--out", required=True)
     g.add_argument("--seed", type=int, default=11)
-    g.add_argument("--kind", choices=["customer", "item"], default="customer")
+    g.add_argument("--kind", choices=["customer", "item", "round1"], default="customer")
     m = sub.add_parser("match", help="match list A to list B, or dedupe list A")
     m.add_argument("--a", required=True)
     m.add_argument("--b")
@@ -23,6 +24,10 @@ def build_parser():
     m.add_argument("--auto", type=float, default=92.0)
     m.add_argument("--review", type=float, default=75.0)
     m.add_argument("--max-block-pairs", type=int, default=5000)
+    m.add_argument("--dotted-suffix", action="store_true", help="join dotted letters: L.L.C. becomes LLC")
+    m.add_argument("--blank-city", choices=["legacy", "exclude"], default="legacy")
+    m.add_argument("--allow-shared-ids", action="store_true", help="ids may repeat across lists A and B")
+    m.add_argument("--country", choices=["us", "ca"], default="us")
     r = sub.add_parser("resolve", help="apply review decisions and rewrite the merge plan")
     r.add_argument("--out", required=True)
     r.add_argument("--decisions", required=True)
@@ -31,6 +36,7 @@ def build_parser():
     e.add_argument("--truth", required=True)
     d = sub.add_parser("demo", help="run the full workflow on the synthetic sample")
     d.add_argument("--out", default="demo_out")
+    d.add_argument("--extended", action="store_true", help="also run the Round 1 options on a Canadian sample")
     return p
 
 
@@ -94,6 +100,32 @@ def demo(out):
     print("  " + decisions)
 
 
+def demo_extended(out):
+    """Round 1 options on a small Canadian sample: dotted suffixes, blank cities, shared ids."""
+    sample, res_dir = os.path.join(out, "sample_round1"), os.path.join(out, "round1")
+    print("\n== extended: Round 1 options (Canadian sample, seed %d)" % ROUND1_SEED)
+    write_sample(sample, ROUND1_SEED, "round1")
+    a, b = os.path.join(sample, "round1_a.csv"), os.path.join(sample, "round1_b.csv")
+    truth = os.path.join(sample, "round1_truth.csv")
+    print("input sizes: A=%d rows, B=%d rows; both lists use the ids K-0001 and up" % (len(read_csv(a)), len(read_csv(b))))
+    try:
+        run_match(a, b, "customer", res_dir, country="ca")
+    except InputError as exc:
+        print("default options: error: %s" % exc)
+    steps = [("shared ids + country ca", {}),
+             ("+ dotted suffix", {"dotted_suffix": True}),
+             ("+ blank city exclude", {"dotted_suffix": True, "blank_city": "exclude"})]
+    for label, kw in steps:
+        res = run_match(a, b, "customer", res_dir, country="ca", allow_shared_ids=True, **kw)
+        s, ev = res["stats"], run_evaluate(res_dir, truth)
+        print("%-26s AUTO %3d, REVIEW %3d, precision %.4f, recall %.4f"
+              % (label, s["auto"], s["review"], ev["auto_precision"], ev["recall"]))
+    print("merge_plan.csv header: " + ",".join(MERGE_HEADER_SHARED))
+    print("files written:")
+    for name in sorted(os.listdir(res_dir)):
+        print("  " + os.path.join(res_dir, name))
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
@@ -102,7 +134,8 @@ def main(argv=None):
                 print("wrote " + path)
         elif args.command == "match":
             print_match(run_match(args.a, args.b, args.kind, args.out, args.auto, args.review,
-                                  args.max_block_pairs), args.out)
+                                  args.max_block_pairs, args.dotted_suffix, args.blank_city,
+                                  args.allow_shared_ids, args.country), args.out)
         elif args.command == "resolve":
             r = run_resolve(args.out, args.decisions)
             print("accepted %d, rejected %d, matches %d, clusters %d"
@@ -111,6 +144,8 @@ def main(argv=None):
             print_eval(run_evaluate(args.out, args.truth))
         else:
             demo(args.out)
+            if args.extended:
+                demo_extended(args.out)
     except InputError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
