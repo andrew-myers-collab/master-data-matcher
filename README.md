@@ -154,3 +154,7 @@ These numbers are on synthetic data with known noise. Real data will score lower
 - The tool does not write to any system. The merge plan is a proposal for a person to review.
 
 All data is synthetic. Names, streets, cities, tax ids, and part numbers are invented; phone numbers use the fictional 555-01xx range.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
